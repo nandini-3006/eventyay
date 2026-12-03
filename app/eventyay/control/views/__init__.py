@@ -51,7 +51,15 @@ class PaginationMixin:
 
     def get_paginate_by(self, queryset):
         skey = 'stored_page_size_' + self.request.resolver_match.url_name
-        default = self.request.session.get(skey) or self.paginate_by or self.DEFAULT_PAGINATION
+        configured_default = self.paginate_by or self.DEFAULT_PAGINATION
+        stored_size = self.request.session.get(skey)
+
+        default = (
+            configured_default
+            if 'page' in self.request.GET and 'page_size' not in self.request.GET
+            else stored_size or configured_default
+        )
+
         if self.request.GET.get('page_size'):
             try:
                 size = min(250, int(self.request.GET.get('page_size')))

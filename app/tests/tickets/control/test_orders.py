@@ -3264,3 +3264,33 @@ def test_invoice_download_forms(client, env):
     team.can_change_event_settings = True
     team.save()
     assert client.get(page.wsgi_request.path).status_code == 403
+
+@pytest.mark.django_db
+@override_settings(DEBUG=True)
+def test_order_list_uses_default_page_size_for_old_page_url(client, env):
+    with scopes_disabled():
+        for i in range(25):
+            Order.objects.create(
+                code=f'PAGE{i}',
+                event=env[0],
+                email='dummy@dummy.test',
+                status=Order.STATUS_PENDING,
+                datetime=now(),
+                expires=now() + timedelta(days=10),
+                total=14,
+                locale='en',
+            )
+
+    client.login(email='dummy@dummy.dummy', password='dummy')
+
+    response = client.get(
+        '/control/event/dummy/dummy/orders/?page_size=50&page=1'
+    )
+    assert response.status_code == 200
+
+    response = client.get('/control/event/dummy/dummy/orders/?page=2')
+
+    assert response.status_code == 200
+    assert response.context['page_obj'].paginator.per_page == 25
+    assert response.context['page_obj'].number == 2
+
