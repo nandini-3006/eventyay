@@ -121,63 +121,142 @@ const dragStart = (el) => {
     return stopDragging;
 };
 
-let pendingSave = Promise.resolve();
+const SORTABLE_SELECTOR = "[dragsort-id], [data-formset-form]";
+const sortableChildren = (parentElement) =>
+    Array.from(parentElement.querySelectorAll(SORTABLE_SELECTOR));
+const translate = (text) =>
+    typeof window.gettext === "function" ? window.gettext(text) : text;
 
-const pushOrder = (parentElement) => {
-    const url = parentElement.getAttribute("dragsort-url");
-    const ids = Array.from(parentElement.querySelectorAll("[dragsort-id], [data-formset-form]")).map(
-        (el) => el.getAttribute("dragsort-id"),
-    ).filter((id) => id);
+let liveRegion = null;
+const announce = (message) => {
+    if (!liveRegion) {
+        liveRegion = document.createElement("div");
+        liveRegion.className = "sr-only";
+        liveRegion.setAttribute("role", "status");
+        liveRegion.setAttribute("aria-live", "polite");
+        document.body.appendChild(liveRegion);
+    }
+    liveRegion.textContent = message;
+};
+
+const announcePosition = (parentElement, el) => {
+    const items = sortableChildren(parentElement);
+    announce(
+        translate("Moved to position %(position)s of %(count)s.")
+            .replace("%(position)s", String(items.indexOf(el) + 1))
+            .replace("%(count)s", String(items.length)),
+    );
+};
+
+/* Per list: the order the server last confirmed, and the request currently in flight. */
+const saveStates = new WeakMap();
+const rememberOrder = (parentElement) => {
+    if (parentElement && !saveStates.has(parentElement)) {
+        saveStates.set(parentElement, {
+            confirmed: sortableChildren(parentElement),
+            inFlight: null,
+            dirty: false,
+            errorBox: null,
+        });
+    }
+    return saveStates.get(parentElement);
+};
+
+const restoreOrder = (parentElement, order) => {
+    const current = sortableChildren(parentElement);
+    if (!order.length || !current.length) return;
+    if (current[0] !== order[0]) current[0].insertAdjacentElement("beforebegin", order[0]);
+    for (let i = 1; i < order.length; i++) {
+        order[i - 1].insertAdjacentElement("afterend", order[i]);
+    }
+    updatePositionInputs(parentElement);
+};
+
+const updatePositionInputs = (parentElement) => {
     // Update position fields for form submission
-    parentElement.querySelectorAll("[dragsort-id], [data-formset-form]").forEach((el, index) => {
+    sortableChildren(parentElement).forEach((el, index) => {
         const positionInput = el.querySelector('input[name$="-position"]');
         if (positionInput) {
             positionInput.value = index + 1;
         }
     });
+};
 
-    const orderValue = ids.join(",");
-
-    if (url) {
-        const data = new URLSearchParams();
-        data.append("order", orderValue);
-        pendingSave = pendingSave
-            .catch((err) => {
-                console.error("Previous order save failed, continuing with latest order", err);
-            })
-            .then(async () => {
-                const response = await fetch(url, {
-                    method: "POST",
-                    headers: {
-                        "X-CSRFToken": getCsrfToken(),
-                        "X-Requested-With": "XMLHttpRequest",
-                    },
-                    body: data,
-                });
-                if (!response.ok || response.redirected) {
-                    throw new Error(
-                        `Order save request failed: status ${response.status}${response.redirected ? " (redirected)" : ""}`
-                    );
-                }
-                const contentType = response.headers.get("content-type") || "";
-                if (contentType.includes("application/json")) {
-                    const resData = await response.json();
-                    if (resData && resData.ok === false) {
-                        throw new Error(resData.error || "Order save response indicated failure");
-                    }
-                }
-                return response;
-            })
-            .catch((err) => {
-                console.error("Failed to save new item order", err);
-                const message = typeof window.gettext === "function"
-                    ? window.gettext("The new order could not be saved. Reload the page and try again.")
-                    : "The new order could not be saved. Reload the page and try again.";
-                window.alert(message);
-                throw err;
-            });
-        return pendingSave;
+const showSaveError = (parentElement, state) => {
+    const message = translate(
+        "The new order could not be saved. The previous order has been restored. Please try again.",
+    );
+    if (!state.errorBox) {
+        const anchor = parentElement.closest("table") || parentElement;
+        state.errorBox = document.createElement("div");
+        state.errorBox.className = "alert alert-danger dragsort-save-error";
+        state.errorBox.setAttribute("role", "alert");
+        anchor.insertAdjacentElement("beforebegin", state.errorBox);
     }
+    state.errorBox.textContent = message;
+};
+
+const sendOrder = async (parentElement, url, state) => {
+    const sent = sortableChildren(parentElement);
+    const data = new URLSearchParams();
+    data.append(
+        "order",
+        sent.map((el) => el.getAttribute("dragsort-id")).filter((id) => id).join(","),
+    );
+    try {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: {
+                "X-CSRFToken": getCsrfToken(),
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            body: data,
+        });
+        if (!response.ok || response.redirected) {
+            throw new Error(
+                `Order save request failed: status ${response.status}${response.redirected ? " (redirected)" : ""}`,
+            );
+        }
+        const contentType = response.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+            const resData = await response.json();
+            if (resData && resData.ok === false) {
+                throw new Error(resData.error || "Order save response indicated failure");
+            }
+        }
+        state.confirmed = sent;
+        if (state.errorBox) {
+            state.errorBox.remove();
+            state.errorBox = null;
+        }
+    } catch (err) {
+        console.error("Failed to save new item order", err);
+        // Moves made while this request was in flight build on it: discard them as well.
+        state.dirty = false;
+        restoreOrder(parentElement, state.confirmed);
+        showSaveError(parentElement, state);
+        announce(translate("The new order could not be saved. The previous order has been restored."));
+    }
+};
+
+const pushOrder = (parentElement) => {
+    updatePositionInputs(parentElement);
+    const url = parentElement.getAttribute("dragsort-url");
+    if (!url) return;
+    const state = rememberOrder(parentElement);
+    if (state.inFlight) {
+        // Coalesce rapid moves: send the latest order once the running request finished.
+        state.dirty = true;
+        return state.inFlight;
+    }
+    state.inFlight = sendOrder(parentElement, url, state).finally(() => {
+        state.inFlight = null;
+        if (state.dirty) {
+            state.dirty = false;
+            pushOrder(parentElement);
+        }
+    });
+    return state.inFlight;
 };
 
 const initDragsort = () => {
@@ -190,6 +269,7 @@ const initDragsort = () => {
         if (!el || !el.parentElement) return;
 
         const parentElement = el.closest("[dragsort-url]") || el.parentElement;
+        rememberOrder(parentElement);
         if (evt.key === "ArrowUp") {
             const prev = el.previousElementSibling;
             if (prev && (prev.hasAttribute("dragsort-id") || prev.hasAttribute("data-formset-form"))) {
@@ -197,6 +277,7 @@ const initDragsort = () => {
                 prev.insertAdjacentElement("beforebegin", el);
                 pushOrder(parentElement);
                 handle.focus();
+                announcePosition(parentElement, el);
             }
         } else if (evt.key === "ArrowDown") {
             const next = el.nextElementSibling;
@@ -205,6 +286,7 @@ const initDragsort = () => {
                 next.insertAdjacentElement("afterend", el);
                 pushOrder(parentElement);
                 handle.focus();
+                announcePosition(parentElement, el);
             }
         }
     });
@@ -228,6 +310,7 @@ const initDragsort = () => {
         setTimeout(() => el.classList.add("dragging"), 0);
         setTimeout(() => document.querySelector("body").classList.add("dragging"), 0);
 
+        rememberOrder(el.closest("[dragsort-url]"));
         const stop = dragStart(el);
         if (!stop) return;  // Exit early if dragStart couldn't find a valid parent
 
@@ -248,6 +331,7 @@ const initDragsort = () => {
                     closest.insertAdjacentElement("beforebegin", el);
                 }
                 pushOrder(el.parentElement);
+                announcePosition(el.parentElement, el);
             }
         };
 

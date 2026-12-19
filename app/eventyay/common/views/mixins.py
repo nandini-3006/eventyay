@@ -571,6 +571,23 @@ class ActionConfirmMixin:
         return ctx
 
 
+def merge_visible_order(objects, submitted_keys, key=lambda obj: str(obj.pk)):
+    """Reorder ``objects`` so that the submitted subset takes the slots it already occupies.
+
+    ``objects`` is the complete list in its current order, ``submitted_keys`` the new order
+    of a subset of it (e.g. the rows visible on one page). Objects outside the subset keep
+    their slots, so reordering one page never moves items on other pages.
+
+    Raises ``ValueError`` if ``submitted_keys`` contains duplicates or unknown keys.
+    """
+    by_key = {key(obj): obj for obj in objects}
+    submitted = set(submitted_keys)
+    if len(submitted) != len(submitted_keys) or not submitted.issubset(by_key):
+        raise ValueError('The submitted order must reference each known item at most once.')
+    replacements = iter(submitted_keys)
+    return [by_key[next(replacements)] if key(obj) in submitted else obj for obj in objects]
+
+
 class OrderActionMixin:
     """Change an ordered model with a POST endpoint to a CRUDView list view."""
 
@@ -598,14 +615,12 @@ class OrderActionMixin:
             queryset = self.get_queryset()
             if self.reorder_visible_page:
                 # Substitute only the visible rows, preserving the order of other pages.
-                current = {str(obj.pk): obj for obj in queryset}
-                submitted = set(order)
-                if len(submitted) != len(order) or not submitted.issubset(current):
+                try:
+                    merged = merge_visible_order(list(queryset), order)
+                except ValueError:
                     raise Http404
-                replacements = iter(order)
                 changed = []
-                for index, pk in enumerate(current):
-                    obj = current[next(replacements)] if pk in submitted else current[pk]
+                for index, obj in enumerate(merged):
                     if obj.position != index:
                         obj.position = index
                         changed.append(obj)

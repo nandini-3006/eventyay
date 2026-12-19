@@ -703,8 +703,10 @@ class WidgetAPIProductList(EventListMixin, View):
                 request.sales_channel.identifier,
             ]
         )
+        # The event-scoped cache is cleared whenever products, categories or their order
+        # change (event.cache.clear()), so the widget never shows a stale product order.
         if 'cart_id' not in request.GET:
-            cached_data = cache.get(cache_key)
+            cached_data = request.event.cache.get(cache_key)
             if cached_data:
                 return self.response(cached_data)
 
@@ -801,7 +803,7 @@ class WidgetAPIProductList(EventListMixin, View):
         )
 
         if 'cart_id' not in request.GET:
-            cache.set(cache_key, data, 10)
+            request.event.cache.set(cache_key, data, 10)
             # These pages are cached for a really short duration – this should make them pretty accurate with
             # regards to availability display, while still providing some protection against burst traffic.
         return self.response(data)

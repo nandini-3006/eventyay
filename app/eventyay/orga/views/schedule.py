@@ -44,6 +44,7 @@ from eventyay.common.views.mixins import (
     OrderActionMixin,
     PermissionRequired,
     Sortable,
+    merge_visible_order,
 )
 from eventyay.orga.forms.schedule import ScheduleReleaseForm
 from eventyay.schedule.forms import QuickScheduleForm, RoomForm
@@ -679,17 +680,20 @@ class RoomView(Sortable, OrderActionMixin, OrgaCRUDView):
                 return HttpResponseBadRequest('Invalid room IDs in order')
             if len(pk_values) != len(set(pk_values)):
                 return HttpResponseBadRequest('Duplicate room IDs in order')
-            queryset = self.get_queryset()
-            rooms_by_pk = {str(r.pk): r for r in queryset.filter(pk__in=pk_values)}
-            to_update = []
-            for index, pk in enumerate(pks):
-                room = rooms_by_pk.get(pk)
-                if room is None:
-                    raise Http404
-                room.position = index
-                room.sorting_priority = index + 1
-                to_update.append(room)
             with transaction.atomic():
+                # Merge the (possibly paginated) visible rows into the complete room order,
+                # so reordering one page never moves rooms shown on other pages.
+                rooms = list(self.get_queryset().select_for_update(of=('self',)))
+                try:
+                    merged = merge_visible_order(rooms, [str(pk) for pk in pk_values])
+                except ValueError:
+                    raise Http404
+                to_update = []
+                for index, room in enumerate(merged):
+                    if room.position != index or room.sorting_priority != index + 1:
+                        room.position = index
+                        room.sorting_priority = index + 1
+                        to_update.append(room)
                 Room.objects.bulk_update(to_update, fields=['position', 'sorting_priority'])
                 event_id = request.event.id
                 transaction.on_commit(

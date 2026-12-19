@@ -3,7 +3,11 @@ router-link.c-room-list-item.table-row(:to="to", :class="{'mystery': !inferredTy
 	.handle.mdi.mdi-drag-vertical(
 		v-if="!disabled",
 		v-handle,
-		:aria-label="$t('Drag to reorder')"
+		role="button",
+		tabindex="0",
+		:aria-label="$t('Drag to reorder')",
+		@keydown.up.prevent.stop="$emit('move', -1, $event.currentTarget)",
+		@keydown.down.prevent.stop="$emit('move', 1, $event.currentTarget)"
 	)
 	.name(v-html="$emojify(room.name)")
 	.badge-cell
@@ -36,6 +40,7 @@ export default {
 	components: { VideoProviderDropdown },
 	directives: { handle: HandleDirective },
 	mixins: [ElementMixin],
+	emits: ['move'],
 	props: {
 		room: Object,
 		to: {
@@ -91,6 +96,9 @@ export default {
 	.handle
 		user-select: none
 		cursor: row-resize
+		&:focus-visible
+			outline: 2px solid var(--clr-primary)
+			outline-offset: -2px
 		font-size: 24px
 		flex: none
 		flex-shrink: 0

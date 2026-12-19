@@ -7,7 +7,7 @@ from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.core.files import File
 from django.db import transaction
-from django.db.models import Count, Exists, F, Max, OuterRef, Prefetch, Q
+from django.db.models import BigIntegerField, Count, Exists, F, Max, OuterRef, Prefetch, Q
 from django.forms.models import inlineformset_factory
 from django.http import (
     Http404,
@@ -25,6 +25,7 @@ from django.utils.translation import gettext
 from django.utils.translation import gettext_lazy as _
 from django.views import View
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.http import require_POST
 from django.views.generic import FormView, ListView
 from django.views.generic.detail import DetailView, SingleObjectMixin
 from django.views.generic.edit import CreateView, DeleteView, UpdateView
@@ -61,6 +62,7 @@ from eventyay.base.services.system_questions import (
 from eventyay.base.services.tickets import invalidate_cache
 from eventyay.base.services.waitinglist import assign_automatically
 from eventyay.base.signals import quota_availability
+from eventyay.common.views.mixins import merge_visible_order
 from eventyay.control.forms.event import OrderFormDefaultFieldSettingsForm, OrderFormSettingsForm
 from eventyay.control.forms.product import (
     CategoryForm,
@@ -100,101 +102,109 @@ class ProductList(EventPermissionRequiredMixin, PaginationMixin, ListView):
     permission = 'can_change_items'
 
     def get_queryset(self):
+        # Uncategorized products come first, matching the public ticket shop
+        # (see eventyay.presale.views.event.product_group_by_category).
         return (
             Product.objects.filter(event=self.request.event)
             .annotate(var_count=Count('variations'))
             .prefetch_related('category')
-            .order_by('category__position', 'category', 'position')
+            .order_by(F('category__position').asc(nulls_first=True), 'category', 'position', 'id')
         )
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        products = list(ctx['products'])
-        category_ids = {product.category_id for product in products}
-        category_filter = Q()
-        non_empty_category_ids = {category_id for category_id in category_ids if category_id is not None}
-        if non_empty_category_ids:
-            category_filter |= Q(category_id__in=non_empty_category_ids)
-        if None in category_ids:
-            category_filter |= Q(category__isnull=True)
-
-        products_by_category = {}
-        if category_filter:
-            for product_id, category_id in (
-                self.request.event.products.filter(category_filter)
-                .order_by('category_id', 'position')
-                .values_list('id', 'category_id')
-            ):
-                products_by_category.setdefault(category_id, []).append(product_id)
-
-        move_states = {}
-        for category_products in products_by_category.values():
-            last_index = len(category_products) - 1
-            for index, product_id in enumerate(category_products):
-                move_states[product_id] = {
-                    'can_move_up': index > 0,
-                    'can_move_down': index < last_index,
-                }
-
-        for product in products:
-            state = move_states.get(product.pk, {})
-            product.can_move_up = state.get('can_move_up', False)
-            product.can_move_down = state.get('can_move_down', False)
-
-        ctx['products'] = products
         ctx['sales_channels'] = get_all_sales_channels()
         return ctx
 
 
-def product_move(request, product, up=True):
+class ReorderRequestError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def _reorder_error(message, status=400):
+    return JsonResponse({'ok': False, 'error': str(message)}, status=status)
+
+
+def parse_reorder_ids(request):
+    """Return the list of integer primary keys of a ``{"ids": [...]}`` JSON body."""
+    try:
+        payload = json.loads(request.body.decode('utf-8'))
+    except (UnicodeDecodeError, JSONDecodeError):
+        raise ReorderRequestError(_('Expected a JSON body of the form {"ids": [...]}.'))
+    ids = payload.get('ids') if isinstance(payload, dict) else None
+    if not isinstance(ids, list) or not ids:
+        raise ReorderRequestError(_('Expected a JSON body of the form {"ids": [...]}.'))
+    parsed = []
+    for value in ids:
+        pk = int(value) if isinstance(value, str) and len(value) < 20 and value.isdecimal() else value
+        if not isinstance(pk, int) or isinstance(pk, bool) or not 0 <= pk <= BigIntegerField.MAX_BIGINT:
+            raise ReorderRequestError(_('The order contains an invalid ID.'))
+        parsed.append(pk)
+    if len(set(parsed)) != len(parsed):
+        raise ReorderRequestError(_('The order contains duplicate IDs.'))
+    return parsed
+
+
+def apply_visible_order(scope_queryset, ids):
+    """Merge the submitted order into the complete, locked scope and renumber it.
+
+    ``scope_queryset`` must contain every object that shares the ordering scope (e.g. all
+    products of one category). Only the submitted objects change places; all others keep
+    their slots, which keeps rows on other pages of a paginated list where they were.
+    Returns ``(merged, changed)``: the complete new order and the objects whose position changed.
     """
-    This is a helper function to avoid duplicating code in product_move_up and
-    product_move_down. It takes an product and a direction and then tries to bring
-    all products for this category in a new order.
+    objects = list(scope_queryset.select_for_update().order_by('position', 'id'))
+    try:
+        merged = merge_visible_order(objects, ids, key=lambda obj: obj.pk)
+    except ValueError:
+        raise ReorderRequestError(_('The order contains an unknown ID.'), status=404)
+    changed = []
+    for index, obj in enumerate(merged):
+        if obj.position != index:
+            obj.position = index
+            changed.append(obj)
+    if changed:
+        scope_queryset.model.objects.bulk_update(changed, ['position'])
+    return merged, changed
+
+
+@event_permission_required('can_change_items')
+@require_POST
+def product_reorder(request, organizer, event):
+    """
+    Store a new order for products of a single category (or of the uncategorized products).
+
+    Products cannot change their category here: all submitted products must already share
+    one category, and only positions within that category are rewritten.
     """
     try:
-        product = request.event.products.get(id=product)
-    except Product.DoesNotExist:
-        raise Http404(_('The requested product does not exist.'))
-    products = list(request.event.products.filter(category=product.category).order_by('position'))
-
-    index = products.index(product)
-    if index != 0 and up:
-        products[index - 1], products[index] = products[index], products[index - 1]
-    elif index != len(products) - 1 and not up:
-        products[index + 1], products[index] = products[index], products[index + 1]
-
-    for i, product in enumerate(products):
-        if product.position != i:
-            product.position = i
-            product.save()
-    messages.success(request, _('The order of products has been updated.'))
-
-
-def product_list_redirect(request):
-    url = reverse(
-        'control:event.products',
-        kwargs={
-            'organizer': request.event.organizer.slug,
-            'event': request.event.slug,
-        },
-    )
-    query = request.GET.urlencode()
-    if query:
-        url = f'{url}?{query}'
-    return HttpResponseRedirect(url)
-
-
-@event_permission_required('can_change_items')
-def product_move_up(request, organizer, event, product):
-    product_move(request, product, up=True)
-    return product_list_redirect(request)
-
-
-@event_permission_required('can_change_items')
-def product_move_down(request, organizer, event, product):
-    product_move(request, product, up=False)
-    return product_list_redirect(request)
+        ids = parse_reorder_ids(request)
+        with transaction.atomic():
+            submitted = request.event.products.filter(pk__in=ids)
+            categories = set(submitted.values_list('category_id', flat=True))
+            if submitted.count() != len(ids):
+                raise ReorderRequestError(_('The order contains an unknown ID.'), status=404)
+            if len(categories) != 1:
+                raise ReorderRequestError(_('Products can only be reordered within their category.'))
+            (category_id,) = categories
+            if category_id is None:
+                scope = request.event.products.filter(category__isnull=True)
+            else:
+                scope = request.event.products.filter(category_id=category_id)
+            merged, changed = apply_visible_order(scope, ids)
+            if changed:
+                request.event.log_action(
+                    'eventyay.event.products.reordered',
+                    user=request.user,
+                    data={'category': category_id, 'order': [p.pk for p in merged]},
+                )
+                transaction.on_commit(request.event.cache.clear)
+    except ReorderRequestError as e:
+        return _reorder_error(e.message, e.status)
+    return JsonResponse({'ok': True})
 
 
 class CategoryDelete(EventPermissionRequiredMixin, DeleteView):
@@ -308,6 +318,9 @@ class CategoryCreate(EventPermissionRequiredMixin, CreateView):
     @transaction.atomic
     def form_valid(self, form):
         form.instance.event = self.request.event
+        # Append new (and copied) categories instead of colliding with the first position.
+        last_position = self.request.event.categories.aggregate(p=Max('position'))['p']
+        form.instance.position = 0 if last_position is None else last_position + 1
         messages.success(self.request, _('The new category has been created.'))
         ret = super().form_valid(form)
         form.instance.log_action(
@@ -332,55 +345,24 @@ class CategoryList(EventPermissionRequiredMixin, PaginationMixin, ListView):
         return self.request.event.categories.all()
 
 
-def category_move(request, category, up=True):
-    """
-    This is a helper function to avoid duplicating code in category_move_up and
-    category_move_down. It takes a category and a direction and then tries to bring
-    all categories for this event in a new order.
-    """
+@event_permission_required('can_change_items')
+@require_POST
+def category_reorder(request, organizer, event):
+    """Store a new order for the product categories of an event."""
     try:
-        category = request.event.categories.get(id=category)
-    except ProductCategory.DoesNotExist:
-        raise Http404(_('The requested product category does not exist.'))
-    categories = list(request.event.categories.order_by('position'))
-
-    index = categories.index(category)
-    if index != 0 and up:
-        categories[index - 1], categories[index] = (
-            categories[index],
-            categories[index - 1],
-        )
-    elif index != len(categories) - 1 and not up:
-        categories[index + 1], categories[index] = (
-            categories[index],
-            categories[index + 1],
-        )
-
-    for i, cat in enumerate(categories):
-        if cat.position != i:
-            cat.position = i
-            cat.save()
-    messages.success(request, _('The order of categories has been updated.'))
-
-
-@event_permission_required('can_change_items')
-def category_move_up(request, organizer, event, category):
-    category_move(request, category, up=True)
-    return redirect(
-        'control:event.products.categories',
-        organizer=request.event.organizer.slug,
-        event=request.event.slug,
-    )
-
-
-@event_permission_required('can_change_items')
-def category_move_down(request, organizer, event, category):
-    category_move(request, category, up=False)
-    return redirect(
-        'control:event.products.categories',
-        organizer=request.event.organizer.slug,
-        event=request.event.slug,
-    )
+        ids = parse_reorder_ids(request)
+        with transaction.atomic():
+            merged, changed = apply_visible_order(request.event.categories.all(), ids)
+            if changed:
+                request.event.log_action(
+                    'eventyay.event.categories.reordered',
+                    user=request.user,
+                    data={'order': [c.pk for c in merged]},
+                )
+                transaction.on_commit(request.event.cache.clear)
+    except ReorderRequestError as e:
+        return _reorder_error(e.message, e.status)
+    return JsonResponse({'ok': True})
 
 
 class QuestionList(EventPermissionRequiredMixin, View):

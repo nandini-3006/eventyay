@@ -75,6 +75,16 @@ export function isChatManagedRoom(roomOrConfig) {
 	return isChatChannel(roomOrConfig)
 }
 
+/* Copy of items with one item moved by offset, or null if it would leave the list. */
+export function moveItemBy(items, item, offset) {
+	const from = items.indexOf(item)
+	const to = from + offset
+	if (from < 0 || to < 0 || to >= items.length) return null
+	const moved = [...items]
+	moved.splice(to, 0, ...moved.splice(from, 1))
+	return moved
+}
+
 export function mergeReorderedIds(allIds, subsetOrder) {
 	const subset = new Set(subsetOrder.map(String))
 	const queue = subsetOrder.map(String)

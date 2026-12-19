@@ -62,8 +62,10 @@
                                             {% bootstrap_field formset.empty_form.DELETE form_group_class="" layout="inline" %}
                                             {% bootstrap_field formset.empty_form.ORDER form_group_class="" layout="inline" %}
                                         </div>
-                                        <div class="col-sm-6 col-md-3 col-lg-3">
-                                            {% bootstrap_field formset.empty_form.country layout='inline' form_group_class="" %}
+                                        <div class="col-sm-6 col-md-3 col-lg-3 dnd-formset-row-handle">
+                                            {% trans "Move rule" as move_label %}
+                                            {% include 'common/includes/drag_handle.html' with label=move_label title=move_label %}
+                                            <div>{% bootstrap_field formset.empty_form.country layout='inline' form_group_class="" %}</div>
                                         </div>
                                         <div class="col-sm-6 col-md-3 col-lg-4">
                                             {% bootstrap_field formset.empty_form.address_type layout='inline' form_group_class="" %}
@@ -72,10 +74,6 @@
                                             {% bootstrap_field formset.empty_form.action layout='inline' form_group_class="" %}
                                         </div>
                                         <div class="col-sm-6 col-md-3 col-lg-2 text-right flip">
-                                            <button type="button" class="btn btn-default" data-formset-move-up-button>
-                                                <i class="fa fa-arrow-up"></i></button>
-                                            <button type="button" class="btn btn-default" data-formset-move-down-button>
-                                                <i class="fa fa-arrow-down"></i></button>
                                             <button type="button" class="btn btn-delete btn-danger" data-formset-delete-button>
                                                 <i class="fa fa-trash"></i></button>
                                         </div>
@@ -88,7 +86,7 @@
                                     </div>
                                 {% endescapescript %}
                             </script>
-                            <div data-formset-body class="tax-rule-lines">
+                            <div data-formset-body data-dnd-formset class="tax-rule-lines">
                                 {% for form in formset %}
                                     {% bootstrap_form_errors form %}
                                     <div class="row tax-rule-line" data-formset-form>
@@ -97,8 +95,10 @@
                                             {% bootstrap_field form.DELETE form_group_class="" layout="inline" %}
                                             {% bootstrap_field form.ORDER form_group_class="" layout="inline" %}
                                         </div>
-                                        <div class="col-sm-6 col-md-3 col-lg-3">
-                                            {% bootstrap_field form.country layout='inline' form_group_class="" %}
+                                        <div class="col-sm-6 col-md-3 col-lg-3 dnd-formset-row-handle">
+                                            {% trans "Move rule" as move_label %}
+                                            {% include 'common/includes/drag_handle.html' with label=move_label title=move_label %}
+                                            <div>{% bootstrap_field form.country layout='inline' form_group_class="" %}</div>
                                         </div>
                                         <div class="col-sm-6 col-md-3 col-lg-4">
                                             {% bootstrap_field form.address_type layout='inline' form_group_class="" %}
@@ -107,10 +107,6 @@
                                             {% bootstrap_field form.action layout='inline' form_group_class="" %}
                                         </div>
                                         <div class="col-sm-6 col-md-3 col-lg-2 text-right flip">
-                                            <button type="button" class="btn btn-default" data-formset-move-up-button>
-                                                <i class="fa fa-arrow-up"></i></button>
-                                            <button type="button" class="btn btn-default" data-formset-move-down-button>
-                                                <i class="fa fa-arrow-down"></i></button>
                                             <button type="button" class="btn btn-delete btn-danger" data-formset-delete-button>
                                                 <i class="fa fa-trash"></i></button>
                                         </div>

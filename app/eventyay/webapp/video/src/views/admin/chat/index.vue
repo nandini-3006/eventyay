@@ -9,6 +9,8 @@
 			) {{ $t('Create a new channel') }}
 			bunt-input.search(name="search", :placeholder="$t('Search channels')", icon="search", v-model="search")
 		organiser-module-nav
+	.reorder-error(v-if="reorderError", role="alert") {{ $t('The new order could not be saved. The previous order has been restored. Please try again.') }}
+	.reorder-status(role="status", aria-live="polite") {{ reorderStatus }}
 	.error(v-if="error")
 		span {{ $t('Failed to load chat channels.') }}
 		span(v-if="errorCode")  ({{ errorCode }})
@@ -25,13 +27,14 @@
 				:room="room",
 				:to="{name: 'admin:chat:item', params: {roomId: room.id}}",
 				:disabled="!!search",
+				@move="(offset, handle) => moveByKeyboard(room, offset, handle)",
 				v-show="isChannelVisible(room)"
 			)
 </template>
 <script>
 import api from 'lib/api'
 import fuzzysearch from 'lib/fuzzysearch'
-import { isChatManagedRoom, mergeReorderedIds } from 'lib/room-types'
+import { isChatManagedRoom, mergeReorderedIds, moveItemBy } from 'lib/room-types'
 import { mapGetters, mapState } from 'vuex'
 import { SlickList } from 'vue-slicksort'
 import RoomListItem from 'views/admin/rooms/RoomListItem'
@@ -47,6 +50,9 @@ export default {
 			search: '',
 			error: null,
 			errorCode: null,
+			reorderError: false,
+			reorderStatus: '',
+			reordering: false,
 			_unwatchConnected: null
 		}
 	},
@@ -111,6 +117,22 @@ export default {
 				console.error(e)
 			}
 		},
+		async moveByKeyboard(room, offset, handle) {
+			// One save at a time, so that a failed save always restores a confirmed order.
+			if (this.reordering) return
+			const moved = moveItemBy(this.channels, room, offset)
+			if (!moved) return
+			this.reordering = true
+			try {
+				const saved = this.onListSort(moved)
+				await this.$nextTick()
+				handle.focus() // moving the row in the DOM can drop the focus
+				this.reorderStatus = this.$t('Moved to position {{position}} of {{count}}.', { position: moved.indexOf(room) + 1, count: moved.length })
+				await saved
+			} finally {
+				this.reordering = false
+			}
+		},
 		async onListSort(newList) {
 			if (this.search) return
 			const previousChannels = [...this.channels]
@@ -124,9 +146,11 @@ export default {
 				this.allRooms = orderedIds.map(id => byId[String(id)])
 				this.channels = this.visibleChannels(this.allRooms)
 				await api.call('room.config.reorder', orderedIds)
+				this.reorderError = false
 			} catch (e) {
 				this.channels = previousChannels
 				this.allRooms = previousAll
+				this.reorderError = true
 				console.error(e)
 			}
 		}
@@ -162,4 +186,19 @@ export default {
 	z-index: 200
 	> *
 		padding: 0 24px
+
+.c-admin-chat .reorder-status
+	position: absolute
+	width: 1px
+	height: 1px
+	overflow: hidden
+	clip-path: inset(50%)
+	white-space: nowrap
+
+.c-admin-chat .reorder-error
+	margin: 8px 16px
+	padding: 8px 12px
+	border-radius: 4px
+	background-color: #fdecea
+	color: #b71c1c
 </style>

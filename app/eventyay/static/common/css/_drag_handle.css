@@ -54,3 +54,31 @@
     width: auto;
   }
 }
+
+/* Sortable.js (control pages): placeholder showing where the dragged row will be dropped. */
+.dnd-ghost,
+.dnd-ghost > td {
+  opacity: 0.6;
+  background-color: var(--color-primary-light, #e8f2fb) !important;
+}
+
+.dnd-ghost {
+  outline: 2px dashed var(--color-primary, #2185d0);
+  outline-offset: -2px;
+}
+
+.dnd-chosen .dragsort-handle {
+  color: var(--color-primary, #2185d0);
+}
+
+/* Formsets reordered by drag and drop (variations, add-ons, answer options, tax rules). */
+.dnd-formset-row-handle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.dnd-formset-row-handle > :not(.dragsort-handle) {
+  flex: 1 1 auto;
+  min-width: 0;
+}

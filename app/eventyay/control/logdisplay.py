@@ -670,6 +670,8 @@ def eventyaycontrol_logentry_display(sender: Event, logentry: LogEntry, **kwargs
         'eventyay.event.quota.opened': _('The quota has been re-opened.'),
         'eventyay.event.category.added': _('The category has been added.'),
         'eventyay.event.category.deleted': _('The category has been deleted.'),
+        'eventyay.event.categories.reordered': _('The order of product categories has been changed.'),
+        'eventyay.event.products.reordered': _('The order of products has been changed.'),
         'eventyay.event.taxrule.added': _('The tax rule has been added.'),
         'eventyay.event.taxrule.deleted': _('The tax rule has been deleted.'),
         'eventyay.event.taxrule.changed': _('The tax rule has been changed.'),

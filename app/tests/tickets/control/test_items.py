@@ -77,17 +77,18 @@ class CategoriesTest(ItemFormTest):
     def test_sort(self):
         with scopes_disabled():
             c1 = ItemCategory.objects.create(event=self.event1, name='Entry tickets', position=0)
-            ItemCategory.objects.create(event=self.event1, name='T-Shirts', position=1)
+            c2 = ItemCategory.objects.create(event=self.event1, name='T-Shirts', position=1)
         doc = self.get_doc('/control/event/%s/%s/categories/' % (self.orga1.slug, self.event1.slug))
         self.assertIn('Entry tickets', doc.select('table > tbody > tr')[0].text)
         self.assertIn('T-Shirts', doc.select('table > tbody > tr')[1].text)
 
-        self.client.get('/control/event/%s/%s/categories/%s/down' % (self.orga1.slug, self.event1.slug, c1.id))
+        reorder_url = '/control/event/%s/%s/categories/reorder' % (self.orga1.slug, self.event1.slug)
+        self.client.post(reorder_url, {'ids': [c2.id, c1.id]}, content_type='application/json')
         doc = self.get_doc('/control/event/%s/%s/categories/' % (self.orga1.slug, self.event1.slug))
         self.assertIn('Entry tickets', doc.select('table > tbody > tr')[1].text)
         self.assertIn('T-Shirts', doc.select('table > tbody > tr')[0].text)
 
-        self.client.get('/control/event/%s/%s/categories/%s/up' % (self.orga1.slug, self.event1.slug, c1.id))
+        self.client.post(reorder_url, {'ids': [c1.id, c2.id]}, content_type='application/json')
         doc = self.get_doc('/control/event/%s/%s/categories/' % (self.orga1.slug, self.event1.slug))
         self.assertIn('Entry tickets', doc.select('table > tbody > tr')[0].text)
         self.assertIn('T-Shirts', doc.select('table > tbody > tr')[1].text)
@@ -509,15 +510,12 @@ class ItemsTest(ItemFormTest):
         self.addoncat = ItemCategory.objects.create(event=self.event1, name='Item category')
 
     def test_move(self):
-        self.client.post(
-            '/control/event/%s/%s/items/%s/down' % (self.orga1.slug, self.event1.slug, self.item1.id),
-        )
+        reorder_url = '/control/event/%s/%s/products/reorder' % (self.orga1.slug, self.event1.slug)
+        self.client.post(reorder_url, {'ids': [self.item2.id, self.item1.id]}, content_type='application/json')
         self.item1.refresh_from_db()
         self.item2.refresh_from_db()
         assert self.item1.position > self.item2.position
-        self.client.post(
-            '/control/event/%s/%s/items/%s/up' % (self.orga1.slug, self.event1.slug, self.item1.id),
-        )
+        self.client.post(reorder_url, {'ids': [self.item1.id, self.item2.id]}, content_type='application/json')
         self.item1.refresh_from_db()
         self.item2.refresh_from_db()
         assert self.item1.position < self.item2.position
